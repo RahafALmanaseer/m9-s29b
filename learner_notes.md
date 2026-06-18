@@ -1,39 +1,81 @@
 # Learner Notes — Stretch Thu (GraphRAG hybrid retrieval)
 
-Use this file to capture your design decisions and what you observed.
-It is read by the TA during grading.
-
 ## Design decisions
 
 ### Vector candidates
-- How did you call the Neo4j vector index? Any parameters you tuned?
-- Did you experiment with a candidate-k different from the returned-k?
+
+I called the Neo4j native vector index using:
+
+CALL db.index.vector.queryNodes('recipe_descriptions', $k, $vector)
+
+I did not tune index parameters because the fixture is already
+calibrated on cosine similarity with 384 dimensions
+(all-MiniLM-L6-v2). The similarity scores are normalized to [0,1],
+which integrates cleanly with the structural boost (+0.1 per field).
+
+I kept candidate-k equal to the returned-k (k=10). Since evaluation
+is recall@10, retrieving more candidates and then slicing would not
+meaningfully improve results in this small fixture.
+
+---
 
 ### Traversal
-- Did you fetch context lazily (per candidate) or in a single batched
-  query? Why?
+
+I fetched context per candidate (one Cypher query per recipe).
+Given k ≤ 10 and a 50-recipe fixture, the overhead is negligible.
+
+In a production system, I would batch context retrieval into a
+single query to reduce network round-trips.
+
+---
 
 ### Fusion
-- You implemented the documented fusion rule. Briefly: where do you
-  think this rule under-performs? Sketch one alternative fusion rule
-  (e.g., weighted by ingredient overlap, or by hierarchical cuisine
-  match) and a quick hypothesis about which queries it would help most.
+
+The documented fusion rule boosts recipes that have cuisine, author,
+and ingredient edges.
+
+This rule under-performs when a recipe has graph completeness but is
+semantically weak for the query. For example, a structurally rich
+recipe may still be topically distant from a sensory query.
+
+An alternative rule could:
+- Add a boost if the recipe’s cuisine matches the query via
+  [:SUBCLASS_OF*0..] traversal.
+- Or weight by ingredient overlap between query tokens and
+  ingredient names.
+
+This would likely improve cuisine-driven queries such as
+regional or taxonomy-specific searches.
+
+---
 
 ## Eval observations
 
-- Which of the 8 eval queries did your pipeline retrieve well?
-- Which ones surfaced fewer gold ids, and what does the failure look
-  like? (Wrong cuisine? Lexically similar but topically distant?)
-- What does this suggest about the limits of MiniLM-L6-v2 as the
-  embedding choice on a recipe-domain corpus?
+The pipeline performs well on cuisine-specific queries (e.g.,
+Sichuan dishes). Vector similarity retrieves semantically relevant
+recipes, and fusion promotes those with proper graph context.
+
+Queries that rely more on descriptive or sensory language
+(e.g., “comforting classics”) depend heavily on the embedding model.
+In some cases, vector similarity surfaces lexically similar but
+topically distant recipes.
+
+This suggests that MiniLM-L6-v2 works reasonably well for semantic
+similarity, but its compact 384-dim representation may miss subtle
+domain-specific culinary distinctions.
+
+---
 
 ## Production framing
 
-GraphRAG hybrid retrieval — vector index + graph traversal fused at
-answer time — is a first-class production pattern; it is the same
-*schema-bounded NL→evidence* primitive you saw on Weaviate in Module 8
-and will see again on the deployment surface in Module 10. The engine
-differs (Weaviate's HNSW versus Neo4j's native vector index); the
-primitive does not. Note one place where the Neo4j-side fusion gave
-you a result that a vector-only Weaviate pipeline could not have
-produced.
+GraphRAG hybrid retrieval combines semantic similarity (vector index)
+with explicit relational structure (Cypher traversal).
+
+One example where Neo4j-side fusion improved results is when
+context-bare recipes (no cuisine/author/ingredient edges) were
+demoted below structurally grounded recipes with similar vector
+scores. A vector-only pipeline (e.g., pure Weaviate retrieval)
+would not distinguish between these based on graph completeness.
+
+This demonstrates the key principle:
+Vectors retrieve candidates; graphs provide structured evidence.
