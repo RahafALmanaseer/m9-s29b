@@ -27,10 +27,30 @@ def vector_candidates(
         by Neo4j); higher = more similar
     Length of the returned list is at most k. Results are ordered by score DESC.
     """
-    # TODO: Embed the query string into a 384-dim vector using embed_text(embedder, query).
+    # Embed the query string into a 384-dim vector using embed_text(embedder, query).
 
-    # TODO: Use Neo4j's native vector index to retrieve the top-k similar
+    # Use Neo4j's native vector index to retrieve the top-k similar
     #       :Recipe nodes for that vector, returning recipe_id, name, and
     #       similarity score for each.
 
-    raise NotImplementedError("vector_candidates not implemented")
+    qvec = embed_text(embedder, query)
+
+    cypher = """
+    CALL db.index.vector.queryNodes('recipe_descriptions', $k, $vector)
+    YIELD node, score
+    RETURN node.id AS recipe_id,
+           node.name AS name,
+           score
+    ORDER BY score DESC
+    """
+
+    with driver.session() as session:
+        rows = session.run(cypher, k=k, vector=qvec)
+        return [
+            {
+                "recipe_id": r["recipe_id"],
+                "name": r["name"],
+                "score": float(r["score"]),
+            }
+            for r in rows
+        ]
